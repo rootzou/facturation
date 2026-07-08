@@ -1,0 +1,95 @@
+version: '3.8'
+
+services:
+  # === Base de données MySQL ===
+  mysql:
+    image: mysql:8.0
+    container_name: saas_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-saas_facturation}
+      MYSQL_USER: ${MYSQL_USER:-saas_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-saas_password}
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./database/sessions.sql:/docker-entrypoint-initdb.d/02-sessions.sql
+      - ./database/03-seed-test-data.sql:/docker-entrypoint-initdb.d/03-seed-test-data.sql
+      - ./database/04-seed-detailed-data.sql:/docker-entrypoint-initdb.d/04-seed-detailed-data.sql
+      - ./database/05-suppliers-purchase.sql:/docker-entrypoint-initdb.d/05-suppliers-purchase.sql
+      - .docker/mysql/my.cnf:/etc/mysql/conf.d/my.cnf
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # === Backend PHP-Apache (CodeIgniter 3) ===
+  php:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: saas_php
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - ./index.php:/var/www/html/index.php
+      - ./application:/var/www/html/application
+      - ./public:/var/www/html/public
+      - ./.htaccess:/var/www/html/.htaccess
+      - ./.docker/php/php.ini:/usr/local/etc/php/conf.d/custom.ini
+      - ./.docker/apache/ci3.conf:/etc/apache2/sites-available/000-default.conf
+    environment:
+      CI_ENV: development
+      DATABASE_HOST: mysql
+      DATABASE_USER: ${MYSQL_USER:-saas_user}
+      DATABASE_PASS: ${MYSQL_PASSWORD:-saas_password}
+      DATABASE_NAME: ${MYSQL_DATABASE:-saas_facturation}
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  # === Frontend React (Développement) ===
+  react:
+    image: node:20-alpine
+    container_name: saas_react
+    restart: unless-stopped
+    working_dir: /app
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./package.json:/app/package.json
+      - ./vite.config.js:/app/vite.config.js
+      - ./tailwind.config.js:/app/tailwind.config.js
+      - ./postcss.config.js:/app/postcss.config.js
+      - ./index.html:/app/index.html
+      - ./src:/app/src
+      - ./public:/app/public
+    command: sh -c "npm install && npm run dev -- --host 0.0.0.0"
+    depends_on:
+      - php
+    environment:
+      VITE_API_URL: http://php:80
+
+  # === phpMyAdmin (optionnel) ===
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: saas_phpmyadmin
+    restart: unless-stopped
+    ports:
+      - "8083:80"
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+      PMA_USER: root
+      PMA_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root_password}
+      UPLOAD_LIMIT: 100M
+    depends_on:
+      - mysql
+
+volumes:
+  mysql_data:
